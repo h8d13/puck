@@ -5,7 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-# no workspace lints: this crate is the one place allowed to call C
+# no workspace lints: this crate is the one place allowed to call C;
+# the empty table tells cargo the opt-out is meant
+[lints]
 
 [dependencies]
 alpm-core = { path = "../alpm-core", features = ["internals"] }
