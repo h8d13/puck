@@ -1,4 +1,4 @@
-# Maintainer: h8d13 <hadrien.loge@gmail.com>
+# Maintainer: h8d13 <hadean-eon-dev@proton.me>
 
 pkgname=puck-git
 _pkgname=puck
