@@ -5,10 +5,12 @@
 use std::ffi::c_int;
 use std::fs;
 use std::io;
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use alpm_core::internals::callbacks::{
 	Callbacks, DownloadEvent, Event, Fetch, LogLevel,
@@ -277,6 +279,35 @@ fn soft_errors_block_a_host() {
 	let r = download_internal(&s, &mut state, &mut rec, &mut [q]);
 	assert_eq!(r, Ok(false));
 	assert_eq!(state.server_errors(b"disk"), Some(0));
+}
+
+// a full accept queue drops new connections, like a server that is down
+#[test]
+fn unreachable_server_is_skipped() {
+	let l = TcpListener::bind("127.0.0.1:0").unwrap();
+	rustix::net::listen(&l, 0).unwrap();
+	let addr = l.local_addr().unwrap();
+	let short = Duration::from_millis(200);
+	let mut held = Vec::new();
+	while let Ok(c) = TcpStream::connect_timeout(&addr, short) {
+		held.push(c);
+	}
+	let t = Tmp::new("down");
+	let mut p = payload(&t, "core.db");
+	p.filepath = Some(b"core.db".to_vec());
+	p.servers = ["a", "b"]
+		.iter()
+		.map(|r| format!("http://{addr}/{r}").into_bytes())
+		.collect();
+	let mut rec = Rec::default();
+	let r = internal(&mut [p], &mut rec);
+	assert_eq!(r, Err(Errno::Libcurl));
+	let retried = |(_, e): &(String, DownloadEvent)| {
+		matches!(e, DownloadEvent::Retry { .. })
+	};
+	assert!(!rec.events.iter().any(retried), "{:?}", rec.logs);
+	assert!(rec.logs[0].1.contains("Connection timed out"));
+	assert!(rec.logs[1].1.starts_with("fatal error from"));
 }
 
 #[test]
