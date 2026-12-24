@@ -60,6 +60,8 @@ pub struct Bar {
 	pub completed: bool,
 	// not in the C: failed mirrors (404, timeout, other)
 	pub misses: [usize; 3],
+	// not in the C: the mirror in use after a retry
+	pub host: String,
 }
 
 impl Bar {
@@ -80,6 +82,14 @@ fn miss_kind(line: &[u8]) -> usize {
 	}
 }
 
+// the host of a "<file>: retrying from <url>" line, without any login
+fn retry_host(line: &[u8]) -> Option<String> {
+	let line = String::from_utf8_lossy(line);
+	let (_, url) = line.split_once(": retrying from ")?;
+	let host = url.split('/').nth(2)?;
+	Some(host.rsplit('@').next()?.to_string())
+}
+
 // struct pacman_multibar_ui. active_downloads_num is active.len()
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Multibar {
@@ -98,6 +108,8 @@ pub struct Frontend<R: BufRead> {
 	output: Vec<Vec<u8>>,
 	// why the next retry happens
 	last_error: Vec<u8>,
+	// where the next retry goes
+	next_host: String,
 	total_enabled: bool,
 	list_total: i64,
 	list_total_pkgs: usize,
@@ -195,6 +207,7 @@ impl<R: BufRead> Frontend<R> {
 			on_progress: false,
 			output: Vec::new(),
 			last_error: Vec::new(),
+			next_host: String::new(),
 			total_enabled: false,
 			list_total: 0,
 			list_total_pkgs: 0,
@@ -435,10 +448,16 @@ impl<R: BufRead> Frontend<R> {
 			.filter(|(n, _)| **n > 0)
 			.map(|(n, what)| format!("{n} {what}"))
 			.collect();
-		let msg = format!("mirrors: {}", why.join(", "));
+		let mut msg = format!("mirrors: {}", why.join(", "));
+		let trying = format!(", trying {}", bar.host);
 		// two spaces and a free last column
-		let width =
+		let mut width =
 			i32::from((self.term.cols)()) - 3 - msg.len() as i32;
+		// the host only where the package name still fits
+		if width - trying.len() as i32 >= 10 {
+			width -= trying.len() as i32;
+			msg.push_str(&trying);
+		}
 		let name = clean_filename(&bar.filename);
 		let (w, pad) = fit(mbstowcs(&name).0, width);
 		let name =
@@ -589,6 +608,7 @@ impl<R: BufRead> Frontend<R> {
 			return;
 		}
 		bar.misses[miss_kind(&self.last_error)] += 1;
+		bar.host.clone_from(&self.next_host);
 		let bar = bar.clone();
 		self.goto_bar(index as c_int);
 		self.draw(&bar);
@@ -1112,6 +1132,9 @@ impl<R: BufRead> Frontend<R> {
 		}
 		if matches!(level, LogLevel::Error) {
 			self.last_error = msg.to_vec();
+		}
+		if let Some(host) = retry_host(msg) {
+			self.next_host = host;
 		}
 		let level = level as u16;
 		if self.on_progress {
