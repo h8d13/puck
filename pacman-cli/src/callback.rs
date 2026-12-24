@@ -62,6 +62,12 @@ pub struct Bar {
 	pub misses: [usize; 3],
 }
 
+impl Bar {
+	fn is_retrying(&self) -> bool {
+		self.total_size == 0 && self.misses != [0; 3]
+	}
+}
+
 // the Bar::misses slot of a "failed retrieving file" line
 fn miss_kind(line: &[u8]) -> usize {
 	let has = |s: &[u8]| line.windows(s.len()).any(|w| w == s);
@@ -362,7 +368,7 @@ impl<R: BufRead> Frontend<R> {
 
 	// draw_pacman_progress_bar
 	fn draw(&mut self, bar: &Bar) {
-		if bar.total_size == 0 && bar.misses != [0; 3] {
+		if bar.is_retrying() {
 			self.draw_retry(bar);
 			return;
 		}
@@ -586,20 +592,25 @@ impl<R: BufRead> Frontend<R> {
 		let bar = bar.clone();
 		self.goto_bar(index as c_int);
 		self.draw(&bar);
+		self.refresh_total();
+		self.out.flush();
+	}
+
+	// not in the C: the total while no data comes, without the old rate
+	fn refresh_total(&mut self) {
 		let mut bars = self.multibar.active.iter();
 		let idle = bars.all(|b| b.completed || b.total_size == 0);
 		if self.total_enabled
 			&& let Some(t) = &mut self.totalbar
 		{
-			Self::update_bar_stats(now, t);
 			if idle {
+				t.sync_xfered = t.xfered;
 				t.rate = 0.0;
 				t.eta = u32::MAX;
 			}
 			self.console_cursor_move_end();
 			self.draw_total();
 		}
-		self.out.flush();
 	}
 
 	// dload_complete_event
@@ -672,6 +683,10 @@ impl<R: BufRead> Frontend<R> {
 		{
 			self.multibar.active.remove(0);
 			self.multibar.cursor_lineno -= 1;
+		}
+		if self.multibar.active.iter().any(Bar::is_retrying) {
+			self.refresh_total();
+			self.out.flush();
 		}
 	}
 
