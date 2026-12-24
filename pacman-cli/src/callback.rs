@@ -581,7 +581,7 @@ impl<R: BufRead> Frontend<R> {
 	}
 
 	// dload_retry_event
-	fn dload_retry(&mut self, filename: &[u8], resume: bool) {
+	fn dload_retry(&mut self, filename: &[u8], resume: bool, error: &[u8]) {
 		if !self.progressbar_enabled() {
 			return;
 		}
@@ -603,11 +603,14 @@ impl<R: BufRead> Frontend<R> {
 		bar.sync_xfered = 0;
 		bar.rate = 0.0;
 		bar.eta = 0;
-		// not in the C: packages show the failed mirrors
-		if !filename.windows(4).any(|w| w == b".pkg") {
+		// not in the C: packages show the failed mirrors, a cache
+		// server fails without an error
+		if error.is_empty()
+			|| !filename.windows(4).any(|w| w == b".pkg")
+		{
 			return;
 		}
-		bar.misses[miss_kind(&self.last_error)] += 1;
+		bar.misses[miss_kind(error)] += 1;
 		bar.host.clone_from(&self.next_host);
 		let bar = bar.clone();
 		self.goto_bar(index as c_int);
@@ -1107,6 +1110,8 @@ impl<R: BufRead> Frontend<R> {
 
 	// cb_download: .sig files get no bar
 	fn cb_download(&mut self, filename: &[u8], event: DownloadEvent) {
+		// only the event right after an error is about it
+		let error = std::mem::take(&mut self.last_error);
 		if until_nul(filename).ends_with(b".sig") {
 			return;
 		}
@@ -1116,7 +1121,7 @@ impl<R: BufRead> Frontend<R> {
 				self.dload_progress(filename, downloaded, total)
 			}
 			DownloadEvent::Retry { resume } => {
-				self.dload_retry(filename, resume)
+				self.dload_retry(filename, resume, &error)
 			}
 			DownloadEvent::Completed { total, result } => {
 				self.dload_complete(filename, total, result)

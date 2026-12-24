@@ -2491,18 +2491,6 @@ impl Engine<'_> {
 						&host,
 						&xfer.error,
 					);
-					// not in the C: a server that is down
-					// is not tried again
-					let st = &mut *self.state;
-					match xfer.code {
-						Code::ConnectTimeout => st
-							.hard_error(
-								&url, self.cb,
-							),
-						_ => st.soft_error(
-							&url, self.cb,
-						),
-					}
 				} else {
 					let m = failed_line(
 						&name,
@@ -2510,6 +2498,13 @@ impl Engine<'_> {
 						&xfer.error,
 					);
 					self.cb.log(LogLevel::Debug, &m);
+				}
+				// not in the C: a server that is down is not
+				// tried again, cache servers too
+				if let Code::ConnectTimeout = xfer.code {
+					self.state.hard_error(&url, self.cb);
+				} else if report {
+					self.state.soft_error(&url, self.cb);
 				}
 				let Some(f) = self
 					.retry_or_keep(payloads, slot, file)
