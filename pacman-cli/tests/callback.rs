@@ -226,3 +226,60 @@ fn move_completed_up_shared_flag() {
 	assert_eq!(run(false), ["a.pkg", "b.pkg", "c.pkg"]);
 	assert_eq!(run(true), ["b.pkg", "a.pkg"]);
 }
+
+// a failed mirror as the engine reports it: the error, then the retry
+fn retry(f: &mut Frontend<Cursor<Vec<u8>>>, name: &[u8], why: &str) -> String {
+	f.log(LogLevel::Error, format!("x : {why}\n").as_bytes());
+	f.out = Output::default();
+	f.download(name, DownloadEvent::Retry { resume: true });
+	s(&f.out.stdout).to_string()
+}
+
+const E404: &str = "The requested URL returned error: 404";
+
+#[test]
+fn retry_line() {
+	let mut f = Frontend::new(Config::new(), term(b""));
+	f.event(&Event::DbRetrieveStart);
+	let name = b"chromium-1-1-x86_64.pkg.tar.zst";
+	f.download(name, DownloadEvent::Init { optional: false });
+	let out = retry(&mut f, name, E404);
+	assert!(out.contains("mirrors: 1 not found\x1b[K"), "{out:?}");
+	retry(&mut f, name, "Operation too slow. Less than 1 bytes/sec");
+	retry(&mut f, name, E404);
+	let out = retry(&mut f, name, "Empty reply from server");
+	let want = "mirrors: 2 not found, 1 no reply, 1 failed";
+	assert!(out.contains(want), "{out:?}");
+
+	// the bar is back with the first data
+	f.out = Output::default();
+	let ev = DownloadEvent::Progress {
+		downloaded: 50,
+		total: 100,
+	};
+	f.download(name, ev);
+	assert!(s(&f.out.stdout).contains(" 50%"));
+
+	f.download(b"core.db", DownloadEvent::Init { optional: false });
+	assert_eq!(retry(&mut f, b"core.db", E404), "");
+}
+
+#[test]
+fn retry_total() {
+	let mut f = Frontend::new(Config::new(), term(b""));
+	f.event(&Event::PkgRetrieveStart {
+		num: 2,
+		total_size: 10_000,
+	});
+	let (a, b) = (b"a-1-1-any.pkg.tar.zst", b"b-1-1-any.pkg.tar.zst");
+	f.download(a, DownloadEvent::Init { optional: false });
+	f.download(b, DownloadEvent::Init { optional: false });
+	let done = DownloadEvent::Completed {
+		total: 100,
+		result: 0,
+	};
+	f.download(b, done);
+	let out = retry(&mut f, a, E404);
+	assert!(out.contains("Total (1/2)"), "{out:?}");
+	assert!(out.contains("0.00   B/s --:--"), "{out:?}");
+}

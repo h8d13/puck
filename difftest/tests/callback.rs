@@ -608,6 +608,10 @@ fn download() {
 			}
 			7 => {
 				let Some(f) = known(&mut rng) else { continue };
+				// a package's retry line is not in the C
+				if f.windows(4).any(|w| w == b".pkg") {
+					continue;
+				}
 				if let Some(x) =
 					sizes.iter_mut().find(|x| x.0 == f)
 				{
