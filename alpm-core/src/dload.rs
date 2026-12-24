@@ -998,6 +998,8 @@ enum Code {
 	Aborted,
 	// CURLE_COULDNT_RESOLVE_HOST
 	Resolve,
+	// CURLE_OPERATION_TIMEDOUT before the connection was up
+	ConnectTimeout,
 	// every other CURLcode
 	Failed(c_int),
 }
@@ -1009,6 +1011,7 @@ impl Code {
 			Code::Ok => 0,
 			Code::Aborted => CURLE_ABORTED_BY_CALLBACK,
 			Code::Resolve => CURLE_COULDNT_RESOLVE_HOST,
+			Code::ConnectTimeout => CURLE_OPERATION_TIMEDOUT,
 			Code::Failed(c) => c,
 		}
 	}
@@ -1288,10 +1291,8 @@ fn send_error(
 ) -> Fail {
 	let ms = start.elapsed().as_millis();
 	if e.is_connect() && e.is_timeout() {
-		return failed(
-			CURLE_OPERATION_TIMEDOUT,
-			format!("Connection timed out after {ms} milliseconds"),
-		);
+		let m = format!("Connection timed out after {ms} milliseconds");
+		return (Code::ConnectTimeout, m.into_bytes());
 	}
 	if e.is_timeout() {
 		return failed(CURLE_OPERATION_TIMEDOUT, TOO_SLOW);
@@ -2481,7 +2482,7 @@ impl Engine<'_> {
 					0,
 				)
 			}
-			Code::Failed(_) => {
+			Code::ConnectTimeout | Code::Failed(_) => {
 				if report {
 					self.errno = Errno::Libcurl;
 					log_failed(
@@ -2490,7 +2491,18 @@ impl Engine<'_> {
 						&host,
 						&xfer.error,
 					);
-					self.state.soft_error(&url, self.cb);
+					// not in the C: a server that is down
+					// is not tried again
+					let st = &mut *self.state;
+					match xfer.code {
+						Code::ConnectTimeout => st
+							.hard_error(
+								&url, self.cb,
+							),
+						_ => st.soft_error(
+							&url, self.cb,
+						),
+					}
 				} else {
 					let m = failed_line(
 						&name,
