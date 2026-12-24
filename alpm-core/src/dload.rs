@@ -59,8 +59,9 @@ pub const SIG_MAX_SIZE: i64 = 16 * 1024;
 const SERVER_ERROR_LIMIT: i32 = 3;
 // RFC1123 hostname buffer of curl_gethost, nul included
 const HOSTNAME_SIZE: usize = 256;
-// CURLOPT_CONNECTTIMEOUT, CURLOPT_LOW_SPEED_TIME, CURLOPT_MAXREDIRS
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+// CURLOPT_CONNECTTIMEOUT (10 in the C), CURLOPT_LOW_SPEED_TIME,
+// CURLOPT_MAXREDIRS
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LOW_SPEED_TIME: Duration = Duration::from_secs(10);
 const MAX_REDIRS: usize = 10;
 const KEEPALIVE: Duration = Duration::from_secs(60);
