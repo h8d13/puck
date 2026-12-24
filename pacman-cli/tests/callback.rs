@@ -265,6 +265,21 @@ fn retry_line() {
 
 	f.download(b"core.db", DownloadEvent::Init { optional: false });
 	assert_eq!(retry(&mut f, b"core.db", E404), "");
+
+	// a cache server fails without an error: not counted, also after
+	// the last error of another package
+	let (a, b) = (b"a-1-1-any.pkg.tar.zst", b"b-1-1-any.pkg.tar.zst");
+	f.download(a, DownloadEvent::Init { optional: false });
+	f.download(b, DownloadEvent::Init { optional: false });
+	f.log(LogLevel::Error, E404.as_bytes());
+	let failed = DownloadEvent::Completed {
+		total: 0,
+		result: -1,
+	};
+	f.download(b, failed);
+	f.out = Output::default();
+	f.download(a, DownloadEvent::Retry { resume: true });
+	assert_eq!(s(&f.out.stdout), "");
 }
 
 #[test]

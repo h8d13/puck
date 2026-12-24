@@ -308,6 +308,17 @@ fn unreachable_server_is_skipped() {
 	assert!(!rec.events.iter().any(retried), "{:?}", rec.logs);
 	assert!(rec.logs[0].1.contains("Connection timed out"));
 	assert!(rec.logs[1].1.starts_with("fatal error from"));
+
+	// a cache server is blocked too
+	let mut p = payload(&t, "a.pkg");
+	p.filepath = Some(b"a.pkg".to_vec());
+	p.cache_servers = vec![format!("http://{addr}").into_bytes()];
+	let mut state = DownloadState::default();
+	let s = Settings::default();
+	let r = download_internal(&s, &mut state, &mut rec, &mut [p]);
+	assert!(r.is_err());
+	let host = addr.to_string();
+	assert_eq!(state.server_errors(host.as_bytes()), Some(-1));
 }
 
 #[test]
