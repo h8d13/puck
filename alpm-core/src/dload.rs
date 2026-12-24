@@ -59,8 +59,9 @@ pub const SIG_MAX_SIZE: i64 = 16 * 1024;
 const SERVER_ERROR_LIMIT: i32 = 3;
 // RFC1123 hostname buffer of curl_gethost, nul included
 const HOSTNAME_SIZE: usize = 256;
-// CURLOPT_CONNECTTIMEOUT, CURLOPT_LOW_SPEED_TIME, CURLOPT_MAXREDIRS
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+// CURLOPT_CONNECTTIMEOUT (10 in the C), CURLOPT_LOW_SPEED_TIME,
+// CURLOPT_MAXREDIRS
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const LOW_SPEED_TIME: Duration = Duration::from_secs(10);
 const MAX_REDIRS: usize = 10;
 const KEEPALIVE: Duration = Duration::from_secs(60);
@@ -997,6 +998,8 @@ enum Code {
 	Aborted,
 	// CURLE_COULDNT_RESOLVE_HOST
 	Resolve,
+	// CURLE_OPERATION_TIMEDOUT before the connection was up
+	ConnectTimeout,
 	// every other CURLcode
 	Failed(c_int),
 }
@@ -1008,6 +1011,7 @@ impl Code {
 			Code::Ok => 0,
 			Code::Aborted => CURLE_ABORTED_BY_CALLBACK,
 			Code::Resolve => CURLE_COULDNT_RESOLVE_HOST,
+			Code::ConnectTimeout => CURLE_OPERATION_TIMEDOUT,
 			Code::Failed(c) => c,
 		}
 	}
@@ -1287,10 +1291,8 @@ fn send_error(
 ) -> Fail {
 	let ms = start.elapsed().as_millis();
 	if e.is_connect() && e.is_timeout() {
-		return failed(
-			CURLE_OPERATION_TIMEDOUT,
-			format!("Connection timed out after {ms} milliseconds"),
-		);
+		let m = format!("Connection timed out after {ms} milliseconds");
+		return (Code::ConnectTimeout, m.into_bytes());
 	}
 	if e.is_timeout() {
 		return failed(CURLE_OPERATION_TIMEDOUT, TOO_SLOW);
@@ -2480,7 +2482,7 @@ impl Engine<'_> {
 					0,
 				)
 			}
-			Code::Failed(_) => {
+			Code::ConnectTimeout | Code::Failed(_) => {
 				if report {
 					self.errno = Errno::Libcurl;
 					log_failed(
@@ -2489,7 +2491,6 @@ impl Engine<'_> {
 						&host,
 						&xfer.error,
 					);
-					self.state.soft_error(&url, self.cb);
 				} else {
 					let m = failed_line(
 						&name,
@@ -2497,6 +2498,13 @@ impl Engine<'_> {
 						&xfer.error,
 					);
 					self.cb.log(LogLevel::Debug, &m);
+				}
+				// not in the C: a server that is down is not
+				// tried again, cache servers too
+				if let Code::ConnectTimeout = xfer.code {
+					self.state.hard_error(&url, self.cb);
+				} else if report {
+					self.state.soft_error(&url, self.cb);
 				}
 				let Some(f) = self
 					.retry_or_keep(payloads, slot, file)
