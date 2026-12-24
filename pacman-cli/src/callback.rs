@@ -58,6 +58,20 @@ pub struct Bar {
 	pub rate: f64,
 	pub eta: u32,
 	pub completed: bool,
+	// not in the C: failed mirrors (404, timeout, other)
+	pub misses: [usize; 3],
+}
+
+// the Bar::misses slot of a "failed retrieving file" line
+fn miss_kind(line: &[u8]) -> usize {
+	let has = |s: &[u8]| line.windows(s.len()).any(|w| w == s);
+	if has(b"returned error: 404") {
+		0
+	} else if has(b"timed out") || has(b"too slow") {
+		1
+	} else {
+		2
+	}
 }
 
 // struct pacman_multibar_ui. active_downloads_num is active.len()
@@ -76,6 +90,8 @@ pub struct Frontend<R: BufRead> {
 	on_progress: bool,
 	// the delayed stderr lines, printed when the bar is done
 	output: Vec<Vec<u8>>,
+	// why the next retry happens
+	last_error: Vec<u8>,
 	total_enabled: bool,
 	list_total: i64,
 	list_total_pkgs: usize,
@@ -172,6 +188,7 @@ impl<R: BufRead> Frontend<R> {
 			out: Output::default(),
 			on_progress: false,
 			output: Vec::new(),
+			last_error: Vec::new(),
 			total_enabled: false,
 			list_total: 0,
 			list_total_pkgs: 0,
@@ -345,6 +362,10 @@ impl<R: BufRead> Frontend<R> {
 
 	// draw_pacman_progress_bar
 	fn draw(&mut self, bar: &Bar) {
+		if bar.total_size == 0 && bar.misses != [0; 3] {
+			self.draw_retry(bar);
+			return;
+		}
 		let cols = (self.term.cols)();
 		let file_percent = match bar.total_size {
 			0 => 100,
@@ -397,6 +418,29 @@ impl<R: BufRead> Frontend<R> {
 		s.extend_from_slice(eta.as_bytes());
 		self.print(&s);
 		self.fill_progress(file_percent, i32::from(cols) - infolen);
+	}
+
+	// not in the C: why a package has no data yet
+	fn draw_retry(&mut self, bar: &Bar) {
+		let why: Vec<String> = bar
+			.misses
+			.iter()
+			.zip(["not found", "no reply", "failed"])
+			.filter(|(n, _)| **n > 0)
+			.map(|(n, what)| format!("{n} {what}"))
+			.collect();
+		let msg = format!("mirrors: {}", why.join(", "));
+		// two spaces and a free last column
+		let width =
+			i32::from((self.term.cols)()) - 3 - msg.len() as i32;
+		let name = clean_filename(&bar.filename);
+		let (w, pad) = fit(mbstowcs(&name).0, width);
+		let name =
+			[&b" "[..], &encode(&w), &spaces(pad), b" "].concat();
+		self.print(&name);
+		self.print(msg.as_bytes());
+		self.erase_line();
+		self.print(b"\r");
 	}
 
 	// draws the total bar where the cursor is
@@ -534,6 +578,28 @@ impl<R: BufRead> Frontend<R> {
 		bar.sync_xfered = 0;
 		bar.rate = 0.0;
 		bar.eta = 0;
+		// not in the C: packages show the failed mirrors
+		if !filename.windows(4).any(|w| w == b".pkg") {
+			return;
+		}
+		bar.misses[miss_kind(&self.last_error)] += 1;
+		let bar = bar.clone();
+		self.goto_bar(index as c_int);
+		self.draw(&bar);
+		let mut bars = self.multibar.active.iter();
+		let idle = bars.all(|b| b.completed || b.total_size == 0);
+		if self.total_enabled
+			&& let Some(t) = &mut self.totalbar
+		{
+			Self::update_bar_stats(now, t);
+			if idle {
+				t.rate = 0.0;
+				t.eta = u32::MAX;
+			}
+			self.console_cursor_move_end();
+			self.draw_total();
+		}
+		self.out.flush();
 	}
 
 	// dload_complete_event
@@ -1028,6 +1094,9 @@ impl<R: BufRead> Frontend<R> {
 	fn cb_log(&mut self, level: LogLevel, msg: &[u8]) {
 		if msg.is_empty() {
 			return;
+		}
+		if matches!(level, LogLevel::Error) {
+			self.last_error = msg.to_vec();
 		}
 		let level = level as u16;
 		if self.on_progress {
