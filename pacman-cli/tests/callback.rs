@@ -230,6 +230,8 @@ fn move_completed_up_shared_flag() {
 // a failed mirror as the engine reports it: the error, then the retry
 fn retry(f: &mut Frontend<Cursor<Vec<u8>>>, name: &[u8], why: &str) -> String {
 	f.log(LogLevel::Error, format!("x : {why}\n").as_bytes());
+	let next = b"x: retrying from http://me:pw@m.org/extra/x\n";
+	f.log(LogLevel::Debug, next);
 	f.out = Output::default();
 	f.download(name, DownloadEvent::Retry { resume: true });
 	s(&f.out.stdout).to_string()
@@ -244,7 +246,8 @@ fn retry_line() {
 	let name = b"chromium-1-1-x86_64.pkg.tar.zst";
 	f.download(name, DownloadEvent::Init { optional: false });
 	let out = retry(&mut f, name, E404);
-	assert!(out.contains("mirrors: 1 not found\x1b[K"), "{out:?}");
+	let want = "mirrors: 1 not found, trying m.org\x1b[K";
+	assert!(out.contains(want), "{out:?}");
 	retry(&mut f, name, "Operation too slow. Less than 1 bytes/sec");
 	retry(&mut f, name, E404);
 	let out = retry(&mut f, name, "Empty reply from server");
@@ -268,18 +271,24 @@ fn retry_line() {
 fn retry_total() {
 	let mut f = Frontend::new(Config::new(), term(b""));
 	f.event(&Event::PkgRetrieveStart {
-		num: 2,
+		num: 3,
 		total_size: 10_000,
 	});
 	let (a, b) = (b"a-1-1-any.pkg.tar.zst", b"b-1-1-any.pkg.tar.zst");
-	f.download(a, DownloadEvent::Init { optional: false });
-	f.download(b, DownloadEvent::Init { optional: false });
+	let c = b"c-1-1-any.pkg.tar.zst";
+	for n in [a, b, c] {
+		f.download(n, DownloadEvent::Init { optional: false });
+	}
 	let done = DownloadEvent::Completed {
 		total: 100,
 		result: 0,
 	};
 	f.download(b, done);
 	let out = retry(&mut f, a, E404);
-	assert!(out.contains("Total (1/2)"), "{out:?}");
+	assert!(out.contains("Total (1/3)"), "{out:?}");
 	assert!(out.contains("0.00   B/s --:--"), "{out:?}");
+	// a package done between two retries counts too
+	f.out = Output::default();
+	f.download(c, done);
+	assert!(s(&f.out.stdout).contains("Total (2/3)"));
 }
